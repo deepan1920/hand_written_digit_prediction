@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Handwritten Digit Recognizer (Pure Frontend)</title>
+    <link rel="icon" href="data:,">
+    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.26.0/dist/ort.min.js"></script>    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            background-color: #f4f6f9;
+            margin: 0;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+            text-align: center;
+        }
+        canvas {
+            border: 2px solid #333;
+            background-color: black;
+            cursor: crosshair;
+            border-radius: 4px;
+        }
+        .controls {
+            margin-top: 15px;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            font-weight: bold;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            margin: 0 5px;
+            transition: background 0.2s;
+        }
+        .btn-predict { background-color: #007bff; color: white; }
+        .btn-predict:hover { background-color: #0056b3; }
+        .btn-clear { background-color: #6c757d; color: white; }
+        .btn-clear:hover { background-color: #5a6268; }
+        #result {
+            margin-top: 20px;
+            font-size: 24px;
+            color: #333;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>Draw a Digit (0-9)</h2>
+    <canvas id="canvas" width="280" height="280"></canvas>
+    <div class="controls">
+        <button class="btn-clear" onclick="clearCanvas()">Clear</button>
+        <button class="btn-predict" onclick="predict()">Predict</button>
+    </div>
+    <div id="result">Prediction: <strong>Waiting...</strong></div>
+</div>
+
+<script>
+    const canvas = document.getElementById('canvas');
+    // Multiple readbacks will occur (getImageData). Tell the browser up front.
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let isDrawing = false;
+    let session = null;
+
+    // Canvas configuration
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = "white";
+    ctx.lineWidth = 16; 
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    async function initModel() {
+        try {
+            if (window.location.protocol === 'file:') {
+                document.getElementById('result').innerHTML = "<span style='color:red;'>Open this page through a local server or static host. file:// cannot fetch mnist_cnn.onnx because the browser blocks it.</span>";
+                return;
+            }
+
+            document.getElementById('result').innerHTML = "Loading neural network...";
+            
+            // Set paths for WASM dependencies
+            ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.26.0/dist/';            
+            // Fixed: Standard relative path with a cache-buster timestamp to defeat browser caching
+            const modelUrl = './mnist_cnn.onnx?v=' + Date.now();
+            
+            session = await ort.InferenceSession.create(modelUrl);
+            document.getElementById('result').innerHTML = "Prediction: <strong>Ready!</strong>";
+        } catch (e) {
+            console.error("ONNX Engine Crash Log:", e);
+            document.getElementById('result').innerHTML = "<span style='color:red;'>Model failed to load. Check browser console network indicators.</span>";
+        }
+    }
+    initModel();
+
+    // Event listeners
+    canvas.addEventListener('mousedown', (e) => { isDrawing = true; draw(e); });
+    canvas.addEventListener('mousemove', draw);
+    canvas.addEventListener('mouseup', () => { isDrawing = false; ctx.beginPath(); });
+    canvas.addEventListener('mouseleave', () => { isDrawing = false; ctx.beginPath(); });
+    
+    canvas.addEventListener('touchstart', (e) => { isDrawing = true; draw(e.touches[0]); e.preventDefault(); });
+    canvas.addEventListener('touchmove', (e) => { draw(e.touches[0]); e.preventDefault(); });
+    canvas.addEventListener('touchend', () => { isDrawing = false; ctx.beginPath(); });
+
+    function draw(e) {
+        if (!isDrawing) return;
+        const rect = canvas.getBoundingClientRect();
+        ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top);
+    }
+
+    function clearCanvas() {
+        ctx.fillStyle = "black";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        document.getElementById('result').innerHTML = "Prediction: <strong>Cleared!</strong>";
+    }
+
+    function getDigitBounds(imageData) {
+        const { data, width, height } = imageData;
+        let minX = width;
+        let minY = height;
+        let maxX = -1;
+        let maxY = -1;
+
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+                const index = (y * width + x) * 4;
+                if (data[index] > 20 || data[index + 1] > 20 || data[index + 2] > 20) {
+                    minX = Math.min(minX, x);
+                    minY = Math.min(minY, y);
+                    maxX = Math.max(maxX, x);
+                    maxY = Math.max(maxY, y);
+                }
+            }
+        }
+
+        if (maxX === -1) {
+            return null;
+        }
+
+        return { minX, minY, maxX, maxY };
+    }
+
+    async function predict() {
+        if (!session) return;
+
+        const sourceImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const bounds = getDigitBounds(sourceImageData);
+
+        let tempCanvas = document.createElement('canvas');
+        tempCanvas.width = 32;
+        tempCanvas.height = 32;
+        const tempCtx = tempCanvas.getContext('2d');
+
+        if (bounds) {
+            const padding = 20;
+            const cropWidth = bounds.maxX - bounds.minX + 1;
+            const cropHeight = bounds.maxY - bounds.minY + 1;
+            const squareSide = Math.max(cropWidth, cropHeight) + padding * 2;
+
+            const cropCanvas = document.createElement('canvas');
+            cropCanvas.width = cropWidth;
+            cropCanvas.height = cropHeight;
+            cropCanvas.getContext('2d').putImageData(
+                ctx.getImageData(bounds.minX, bounds.minY, cropWidth, cropHeight),
+                0,
+                0
+            );
+
+            const squareCanvas = document.createElement('canvas');
+            squareCanvas.width = squareSide;
+            squareCanvas.height = squareSide;
+            const squareCtx = squareCanvas.getContext('2d');
+            squareCtx.fillStyle = 'black';
+            squareCtx.fillRect(0, 0, squareCanvas.width, squareCanvas.height);
+            squareCtx.drawImage(
+                cropCanvas,
+                Math.floor((squareSide - cropWidth) / 2),
+                Math.floor((squareSide - cropHeight) / 2)
+            );
+            tempCtx.drawImage(squareCanvas, 0, 0, 32, 32);
+        } else {
+            tempCtx.drawImage(canvas, 0, 0, 32, 32);
+        }
+
+        const imgData = tempCanvas.getContext('2d').getImageData(0, 0, 32, 32);
+        const float32Data = new Float32Array(32 * 32);
+
+        for (let i = 0; i < imgData.data.length; i += 4) {
+            let gray = (imgData.data[i] + imgData.data[i+1] + imgData.data[i+2]) / 3 / 255;
+            float32Data[i / 4] = (gray - 0.1307) / 0.3081;
+        }
+
+        const inputTensor = new ort.Tensor('float32', float32Data, [1, 1, 32, 32]);
+        
+        try {
+            const feeds = {};
+            feeds[session.inputNames[0]] = inputTensor;
+            const results = await session.run(feeds);
+            const outputData = results[session.outputNames[0]].data;
+            let prediction = outputData.indexOf(Math.max(...outputData));
+            document.getElementById('result').innerHTML = `Prediction: <strong style="color:#007bff; font-size:32px;">${prediction}</strong>`;
+        } catch (err) {
+            console.error("Inference Error:", err);
+        }
+    }
+</script>
+</body>
+</html>
